@@ -829,3 +829,25 @@ func TestAfterJobCompletedCompletesTheTransitionWhenTheReadinessGateTimesOut(t *
 	require.NoError(t, fakeClient.Get(ctx, client.ObjectKey{Name: "test-node-k8s"}, updatedKubeNode))
 	assert.False(t, updatedKubeNode.Spec.Unschedulable, "the node is uncordoned on the timeout path")
 }
+
+// The conditions list is keyed by type (listType=map): the API server rejects a second entry of the
+// same type with "Duplicate value". Setting a condition twice must leave one entry with the new value.
+func TestAddNodeConditionReplacesSameType(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, infrav2alpha1.AddToScheme(scheme))
+
+	node := CreateTestNode("test-node", config.NewNamespaceConfig().Get(), infrav2alpha1.PowerStateOn, infrav2alpha1.NodePhaseReady)
+	fakeClient := CreateFakeClient(scheme, node)
+	nm := NewNodeStateMachine(node, fakeClient, scheme, NewMockCoordinationManager())
+	ctx := context.TODO()
+
+	nm.addNodeCondition(metav1.Condition{Type: "Shutdown", Status: metav1.ConditionFalse, Reason: "NodeShutdown", Message: "first"})
+	nm.addNodeCondition(metav1.Condition{Type: "Shutdown", Status: metav1.ConditionTrue, Reason: "NodeShutdown", Message: "second"})
+
+	updatedNode := &infrav2alpha1.Node{}
+	require.NoError(t, fakeClient.Get(ctx, client.ObjectKeyFromObject(node), updatedNode))
+	require.Len(t, updatedNode.Status.Conditions, 1)
+	assert.Equal(t, metav1.ConditionTrue, updatedNode.Status.Conditions[0].Status)
+	assert.Equal(t, "second", updatedNode.Status.Conditions[0].Message)
+}

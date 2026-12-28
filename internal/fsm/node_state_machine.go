@@ -24,6 +24,7 @@ import (
 	"github.com/go-logr/logr"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -1246,7 +1247,9 @@ func (nm *NodeStateMachine) removeClusterAutoscalerTaint(nodeName string) error 
 	return nil
 }
 
-// addNodeCondition adds a condition to the node status
+// addNodeCondition sets a condition on the node status. The Conditions list is keyed by type
+// (listType=map), so an existing condition of the same type is replaced instead of appended;
+// a plain append is rejected by the API server with "Duplicate value".
 func (nm *NodeStateMachine) addNodeCondition(condition metav1.Condition) {
 	ctx := context.TODO()
 
@@ -1257,8 +1260,8 @@ func (nm *NodeStateMachine) addNodeCondition(condition metav1.Condition) {
 			return err
 		}
 
-		// Add condition
-		fresh.Status.Conditions = append(fresh.Status.Conditions, condition)
+		// Upsert condition by type
+		meta.SetStatusCondition(&fresh.Status.Conditions, condition)
 
 		// Update the node status
 		if err := nm.client.Status().Update(ctx, fresh); err != nil {
