@@ -416,6 +416,11 @@ func LiveOfSlot(claims []infrav2alpha1.NodeClaim) *infrav2alpha1.NodeClaim {
 // would boot the slot must not read a marked claim as a want, and a pass that powers the slot off
 // must not lose sight of it. The pair is the difference between "the startup is committed" and
 // "the startup is the next thing to do" (docs/development/nodeclaim.md §3, §5).
+//
+// A claim whose attempt is past the bound (MaxConsecutiveAttempts) is no want either: the claim
+// controller fails it with AttemptLimitExceeded on the pass that reads it, and a startup Job started
+// from the pass before is a machine bought for a claim that is already over.
 func WantsMachine(c *infrav2alpha1.NodeClaim) bool {
-	return c != nil && phase.IsLive(c.Status.Phase) && c.DeletionTimestamp.IsZero()
+	return c != nil && phase.IsLive(c.Status.Phase) && c.DeletionTimestamp.IsZero() &&
+		c.Status.Attempt <= MaxConsecutiveAttempts
 }

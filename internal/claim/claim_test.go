@@ -736,3 +736,15 @@ func TestAttemptsSpentIsTheSeedPastTheBound(t *testing.T) {
 		Attempt: MaxConsecutiveAttempts, Phase: infrav2alpha1.NodeClaimReady,
 	})), "a landed attempt ends the streak")
 }
+
+// TestWantsMachineRefusesAClaimPastTheBound: the claim controller fails such a claim on the pass that
+// reads it, so the state machine must not boot a machine for it before that pass lands.
+func TestWantsMachineRefusesAClaimPastTheBound(t *testing.T) {
+	c := &infrav2alpha1.NodeClaim{Status: infrav2alpha1.NodeClaimStatus{
+		Phase: infrav2alpha1.NodeClaimPending, Attempt: MaxConsecutiveAttempts,
+	}}
+	assert.True(t, WantsMachine(c), "the last allowed attempt wants its machine")
+
+	c.Status.Attempt = MaxConsecutiveAttempts + 1
+	assert.False(t, WantsMachine(c), "a claim past the bound is about to fail and wants nothing")
+}
