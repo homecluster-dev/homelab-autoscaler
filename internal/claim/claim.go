@@ -213,6 +213,11 @@ func ScaleDownStreakResetDue(c *infrav2alpha1.NodeClaim) bool {
 // completed bought a machine the pool could use, so the next request of that slot starts a new
 // streak. That is the whole reset rule - it reads the object that ends with the episode, so
 // nothing on the slot accumulates and no slot is sentenced for the failures of its life.
+//
+// A claim that ends failed with MachineGone is the same case: only a ready claim can end that way,
+// so its machine did arrive and the attempt landed. The machine was lost afterwards (a host that
+// powers itself off on an idle timer, a crash), which is not a failure to boot, so it must not
+// spend the slot's attempts: a slot that was lost twice would otherwise refuse its third machine.
 func SeedAttempt(last *infrav2alpha1.LastClaimSummary) int32 {
 	if last == nil {
 		return 1
@@ -225,6 +230,12 @@ func SeedAttempt(last *infrav2alpha1.LastClaimSummary) int32 {
 	switch last.Phase {
 	case infrav2alpha1.NodeClaimReady, infrav2alpha1.NodeClaimCompleted:
 		return 1
+	case infrav2alpha1.NodeClaimFailed:
+		if last.Reason == infrav2alpha1.ClaimReasonMachineGone {
+			return 1
+		}
+
+		return last.Attempt + 1
 	default:
 		return last.Attempt + 1
 	}
