@@ -452,6 +452,105 @@ func TestNodeReconciler_ScaleDownAttemptBound(t *testing.T) {
 			"past claim.ShutdownAttemptResetGrace the streak is spent no longer, so the shutdown of the fixed script runs")
 	})
 
+	// endedBootDigest is the record of an episode that was not a scale-down and still left the machine
+	// up: a ready claim that ended MachineGone, whose machine came back. With no live claim the slot
+	// shuts it down (law 3), and those shutdowns are bounded by the same streak as a scale-down's.
+	endedBootDigest := func(shutdownAttempts int32, lastAttempt time.Duration) *infrav2alpha1.LastClaimSummary {
+		digest := scaleDownDigest(shutdownAttempts, lastAttempt)
+		digest.Call = infrav2alpha1.ClaimCallIncreaseSize
+		digest.Phase = infrav2alpha1.NodeClaimFailed
+		digest.Reason = infrav2alpha1.ClaimReasonMachineGone
+
+		return digest
+	}
+
+	t.Run("the shutdowns of a failed boot's machine are counted on the claim that ended", func(t *testing.T) {
+		// Upstream #114: a failed claim's machine is force-shut-down (law 4), and a script that exits 0
+		// without the power-off landing re-fired that shutdown every pass with nothing counting it.
+		node := createTestNode(infrav2alpha1.PowerStateOn, infrav2alpha1.NodePhaseDraining)
+		nodeClaim := claimOnSlot(node, infrav2alpha1.NodeClaimFailed, func(c *infrav2alpha1.NodeClaim) {
+			c.Status.Reason = infrav2alpha1.ClaimReasonDeadlineExceeded
+		})
+		reconciler := newFSMReconciler(t, node, createTestGroup(), createTestKubernetesNode(), nodeClaim)
+
+		_, err := reconcileTestSlot(t, reconciler)
+		require.NoError(t, err)
+		require.Len(t, listLifecycleJobs(t, reconciler.Client), 1, "law 4 fires the shutdown")
+
+		counted := readClaim(t, reconciler, nodeClaim.Name)
+		assert.Equal(t, int32(1), counted.Status.ShutdownAttempts,
+			"the shutdown Job is one attempt, counted on the claim of the episode that left the machine up")
+		assert.NotNil(t, counted.Status.LastShutdownAttemptAt, "the streak carries the clock of its reset grace")
+		assert.Equal(t, infrav2alpha1.NodeClaimFailed, counted.Status.Phase, "counting does not move the phase")
+		assert.Equal(t, int32(1), counted.Status.Attempt, "a shutdown does not spend the boot attempts")
+
+		digest := readSlot(t, reconciler).Status.LastClaim
+		require.NotNil(t, digest, "the count is stamped onto the digest the refusal reads")
+		assert.Equal(t, int32(1), digest.ShutdownAttempts)
+	})
+
+	t.Run("an ended episode's spent streak stops the retries, whatever call opened it", func(t *testing.T) {
+		node := createTestNode(infrav2alpha1.PowerStateOn, infrav2alpha1.NodePhaseDraining)
+		node.Status.LastClaim = endedBootDigest(claim.MaxConsecutiveAttempts, time.Minute)
+		reconciler := newFSMReconciler(t, node, createTestGroup(), createTestKubernetesNode())
+
+		result, err := reconcileTestSlot(t, reconciler)
+		require.NoError(t, err)
+		assert.Equal(t, ctrl.Result{RequeueAfter: refusedResync}, result)
+
+		assert.Empty(t, listLifecycleJobs(t, reconciler.Client),
+			"an IncreaseSize episode that left the machine up is bounded like a scale-down")
+	})
+
+	t.Run("with no claim left, the shutdowns are counted on the slot's digest", func(t *testing.T) {
+		node := createTestNode(infrav2alpha1.PowerStateOn, infrav2alpha1.NodePhaseDraining)
+		node.Status.LastClaim = endedBootDigest(claim.MaxConsecutiveAttempts-1, time.Minute)
+		reconciler := newFSMReconciler(t, node, createTestGroup(), createTestKubernetesNode())
+
+		_, err := reconcileTestSlot(t, reconciler)
+		require.NoError(t, err)
+		require.Len(t, listLifecycleJobs(t, reconciler.Client), 1, "one attempt short of the bound fires")
+
+		digest := readSlot(t, reconciler).Status.LastClaim
+		require.NotNil(t, digest)
+		assert.Equal(t, claim.MaxConsecutiveAttempts, digest.ShutdownAttempts,
+			"the attempt is counted on the digest, so the next pass refuses")
+		require.NotNil(t, digest.LastShutdownAttemptAt)
+		assert.WithinDuration(t, time.Now(), digest.LastShutdownAttemptAt.Time, 10*time.Second,
+			"the grace is measured from the attempt this pass fired")
+
+		spent, _ := claim.ScaleDownStreakExhausted(readSlot(t, reconciler))
+		assert.True(t, spent, "the slot's record now says the streak is spent")
+	})
+
+	t.Run("a spent digest streak past its grace restarts the count", func(t *testing.T) {
+		node := createTestNode(infrav2alpha1.PowerStateOn, infrav2alpha1.NodePhaseDraining)
+		node.Status.LastClaim = endedBootDigest(claim.MaxConsecutiveAttempts, claim.ShutdownAttemptResetGrace+time.Minute)
+		reconciler := newFSMReconciler(t, node, createTestGroup(), createTestKubernetesNode())
+
+		_, err := reconcileTestSlot(t, reconciler)
+		require.NoError(t, err)
+		require.Len(t, listLifecycleJobs(t, reconciler.Client), 1, "the pause ended, the shutdown fires again")
+
+		digest := readSlot(t, reconciler).Status.LastClaim
+		require.NotNil(t, digest)
+		assert.Equal(t, int32(1), digest.ShutdownAttempts, "the streak restarts with the Job this pass fired")
+	})
+
+	t.Run("an unclaimed shutdown never counts on a claim that is live", func(t *testing.T) {
+		// A request that landed after the pass read the slot is not the episode the shutdown belongs to.
+		node := createTestNode(infrav2alpha1.PowerStateOn, infrav2alpha1.NodePhaseDraining)
+		node.Status.LastClaim = endedBootDigest(1, time.Minute)
+		nodeClaim := claimOnSlot(node, infrav2alpha1.NodeClaimPending, nil)
+		reconciler := newFSMReconciler(t, node, nodeClaim)
+
+		require.NoError(t, BumpUnclaimedShutdownAttempt(context.Background(), reconciler.Client, node))
+
+		assert.Zero(t, readClaim(t, reconciler, nodeClaim.Name).Status.ShutdownAttempts)
+		assert.Equal(t, int32(1), readSlot(t, reconciler).Status.LastClaim.ShutdownAttempts,
+			"nor on the digest of the episode before it")
+	})
+
 	t.Run("a live claim is never refused: its own attempts are counted on it", func(t *testing.T) {
 		node := createTestNode(infrav2alpha1.PowerStateOn, infrav2alpha1.NodePhaseDraining)
 		node.Status.LastClaim = scaleDownDigest(claim.MaxConsecutiveAttempts, time.Minute)

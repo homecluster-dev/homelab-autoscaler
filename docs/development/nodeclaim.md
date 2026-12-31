@@ -356,6 +356,18 @@ the next claim's number. Past
 `claim.MaxConsecutiveAttempts` the slot reconciler stops firing a shutdown that will not land, and
 the claim carries the `ShutdownAttemptLimitReached` warning.
 
+The same bound covers the shutdown of a machine that **no live claim** wants (laws 3 and 4 of §6):
+a boot that failed, a ready claim that ended `MachineGone` with the machine back, a scale-down claim
+that ended while the machine stayed up, or an episode already collected. The state machine calls
+the writer with no claim, and the attempt is counted on the slot's last record
+(`BumpUnclaimedShutdownAttempt`): on its newest claim while that exists, whatever call opened it,
+because the claim controller re-stamps the digest from that claim until its TTL collects it, and on
+`Node.status.lastClaim` once no claim is left. `claim.ScaleDownStreakExhausted` reads the digest
+with no test on its call or phase, so an `IncreaseSize` episode that left the machine up is bounded
+like a `DeleteNodes` one, with the same grace. The `ShutdownAttemptLimitReached` warning is then
+published on the slot. A slot that has never had a claim has no record to count on, and its
+shutdown is not bounded.
+
 The refusal is a bounded pause: past `claim.ShutdownAttemptResetGrace` (30m) the streak is spent
 no longer, the count restarts, and the shutdown fires again, so a pool whose script has been fixed
 is picked up by a later pass with no hand edit, and the refusal's requeue is paced to the grace so
@@ -367,6 +379,13 @@ next attempt now, is one command because the count lives on the request:
 ```bash
 kubectl patch nodeclaim <claim> -n homelab-autoscaler-system --subresource=status --type=merge \
   -p '{"status":{"shutdownAttempts":0,"lastShutdownAttemptAt":null}}'
+```
+
+With no claim left on the slot, the count is on the digest:
+
+```bash
+kubectl patch node.infra.homecluster.dev <slot> -n homelab-autoscaler-system --subresource=status --type=merge \
+  -p '{"status":{"lastClaim":{"shutdownAttempts":0,"lastShutdownAttemptAt":null}}}'
 ```
 
 ### Attempts

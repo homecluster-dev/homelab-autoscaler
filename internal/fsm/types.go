@@ -286,6 +286,10 @@ type ClaimWriter interface {
 	// fired: the path that created the shutdown Job. A reconcile pass that only looked at the machine
 	// is not an attempt, and a streak counted per pass spends the bound on polling the observation
 	// (docs/development/nodeclaim.md §4).
+	//
+	// nodeClaim is nil when no live claim of the slot wants the machine (the input law's shutdown of
+	// an unwanted machine): the writer then counts the attempt on the slot's last record, so that
+	// shutdown is bounded by the same streak.
 	RecordShutdownAttempt(ctx context.Context, nodeClaim *infrav2alpha1.NodeClaim) error
 }
 

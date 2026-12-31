@@ -203,20 +203,17 @@ func OfSlotNamed(claims []infrav2alpha1.NodeClaim, slot *infrav2alpha1.Node) []i
 // controller keeps in step with the attempts it spent: the v1alpha1 ShutdownAttempts condition on the
 // long-lived slot, and its two reset sites, are gone (docs/development/nodeclaim.md §4).
 //
-// This is the case with no claim left to carry the count: the machine was left up by an episode that
-// has already been collected. The digest is the record, so the streak and its clock are read from it,
-// and the grace is what makes the pause bounded here too.
+// This is the case with no live claim to carry the count: the machine was left up by an episode that
+// has ended, whatever call opened it - a scale-down that ended with the machine up, a boot that
+// failed, a ready claim that ended MachineGone - or that has already been collected. The shutdowns of
+// that machine are counted on the episode's record (BumpUnclaimedShutdownAttempt in
+// internal/controller/infra), so the streak and its clock are read from the digest, and the grace is
+// what makes the pause bounded here too. The call and the phase of the digest are not part of the
+// test: with no live claim, every shutdown the slot fires is the shutdown of an unwanted machine, and
+// a streak gated on the call is a loop left unbounded for every other one.
 func ScaleDownStreakExhausted(slot *infrav2alpha1.Node) (bool, time.Duration) {
 	digest := slot.Status.LastClaim
 	if digest == nil || digest.ShutdownAttempts < MaxConsecutiveAttempts {
-		return false, 0
-	}
-
-	if digest.Call != infrav2alpha1.ClaimCallDeleteNodes && digest.Call != infrav2alpha1.ClaimCallDecreaseTargetSize {
-		return false, 0
-	}
-
-	if !phase.IsTerminal(digest.Phase) {
 		return false, 0
 	}
 
