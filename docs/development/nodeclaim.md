@@ -375,7 +375,8 @@ Attempts are a property of the request, not of the slot:
 
 - `status.attempt` is `1..N` for a slot, stamped once on the claim's first pass by
   `claim.Recorder.Seed` — and only while the field is still 0 — from `Node.status.lastClaim.attempt + 1`
-  (`claim.SeedAttempt`, which returns 1 when the last episode ended `ready` or `completed`). The
+  (`claim.SeedAttempt`, which returns 1 when the last episode ended `ready`, `completed`, or `failed`
+  with reason `MachineGone`: the machine had arrived, and losing it later is not a failed boot). The
   provider leaves it unset at creation, so the number is the controller's, read off the live slot.
 - Nothing writes it again. The `pending → booting` write does not touch it and a reconcile pass does
   not: one claim is one attempt, and the number the claim was born with is the number of the machine

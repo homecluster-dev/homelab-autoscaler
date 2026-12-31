@@ -378,6 +378,13 @@ func TestSeedAttemptIsTheStreakOfTheSlot(t *testing.T) {
 			want: 1,
 		},
 		{
+			// Only a ready claim can end as MachineGone, so the machine arrived and the attempt landed.
+			// A host that powers itself off must not spend the slot's attempts.
+			name: "a claim whose machine was lost after it arrived resets the streak",
+			last: &infrav2alpha1.LastClaimSummary{Attempt: MaxConsecutiveAttempts, Phase: infrav2alpha1.NodeClaimFailed, Reason: infrav2alpha1.ClaimReasonMachineGone},
+			want: 1,
+		},
+		{
 			// A digest whose phase is empty is not a record of a landed attempt, so the streak is
 			// kept: the seed never invents history, it reads what the last claim reported.
 			name: "a claim whose digest never stamped a phase keeps the streak",
