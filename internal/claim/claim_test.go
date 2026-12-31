@@ -716,3 +716,23 @@ func scheme(t *testing.T) *runtime.Scheme {
 
 	return s
 }
+
+// TestAttemptsSpentIsTheSeedPastTheBound: a slot whose next claim would carry an attempt past
+// MaxConsecutiveAttempts has spent its attempts, and IncreaseSize does not claim it.
+func TestAttemptsSpentIsTheSeedPastTheBound(t *testing.T) {
+	slotWith := func(last *infrav2alpha1.LastClaimSummary) *infrav2alpha1.Node {
+		return &infrav2alpha1.Node{Status: infrav2alpha1.NodeStatus{LastClaim: last}}
+	}
+
+	assert.False(t, AttemptsSpent(nil), "no slot, nothing spent")
+	assert.False(t, AttemptsSpent(slotWith(nil)), "a slot that never had a claim")
+	assert.False(t, AttemptsSpent(slotWith(&infrav2alpha1.LastClaimSummary{
+		Attempt: MaxConsecutiveAttempts - 1, Phase: infrav2alpha1.NodeClaimFailed,
+	})), "the last allowed attempt is still available")
+	assert.True(t, AttemptsSpent(slotWith(&infrav2alpha1.LastClaimSummary{
+		Attempt: MaxConsecutiveAttempts, Phase: infrav2alpha1.NodeClaimFailed, Reason: infrav2alpha1.ClaimReasonDeadlineExceeded,
+	})), "the streak is spent: the next claim would be past the bound")
+	assert.False(t, AttemptsSpent(slotWith(&infrav2alpha1.LastClaimSummary{
+		Attempt: MaxConsecutiveAttempts, Phase: infrav2alpha1.NodeClaimReady,
+	})), "a landed attempt ends the streak")
+}

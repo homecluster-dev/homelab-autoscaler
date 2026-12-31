@@ -377,6 +377,9 @@ Attempts are a property of the request, not of the slot:
   `claim.Recorder.Seed` — and only while the field is still 0 — from `Node.status.lastClaim.attempt + 1`
   (`claim.SeedAttempt`, which returns 1 when the last episode ended `ready` or `completed`). The
   provider leaves it unset at creation, so the number is the controller's, read off the live slot.
+- A slot whose streak is spent (the next claim would carry an attempt past the bound) is not handed
+  out by `IncreaseSize`: the call answers `FailedPrecondition` (`claim.AttemptsSpent`), so
+  cluster-autoscaler backs off instead of retrying a claim the controller would fail on its first pass.
 - Nothing writes it again. The `pending → booting` write does not touch it and a reconcile pass does
   not: one claim is one attempt, and the number the claim was born with is the number of the machine
   it buys.

@@ -230,6 +230,15 @@ func SeedAttempt(last *infrav2alpha1.LastClaimSummary) int32 {
 	}
 }
 
+// AttemptsSpent reports whether the next claim of a slot would start past the attempt bound
+// (MaxConsecutiveAttempts): the slot's last claims failed to land that many times in a row, and the
+// claim controller would fail the next one with AttemptLimitExceeded before it buys a machine.
+// IncreaseSize reads it to refuse such a slot at the door; creating the claim only to have it failed
+// on its first pass, again and again, is a claim per autoscaler retry.
+func AttemptsSpent(slot *infrav2alpha1.Node) bool {
+	return slot != nil && SeedAttempt(slot.Status.LastClaim) > MaxConsecutiveAttempts
+}
+
 // New builds a claim for a slot: attribution, deadline, seeded attempt, labels, and an
 // ownerReference on the slot so that deleting a slot from Git takes its claims with it.
 //
