@@ -510,13 +510,18 @@ func (r *NodeReconciler) scaleDownStreakRefusal(ctx context.Context, node *infra
 		"reason", reason,
 		"state", "the machine stays up, the slot keeps its report, and the record is on the claim")
 
-	// The record an operator is pointed at, on the object that carries the count. A scale-down with no
-	// claim to name has no object to record on: its record is the slot's digest, read above.
+	// The record an operator is pointed at, on the object that carries the count. A shutdown with no
+	// live claim to name counts on the slot's digest (and on the ended claim behind it while that
+	// exists), so the warning goes on the slot, next to the ShutdownNotObserved warnings of the
+	// attempts it bounds.
+	var subject runtime.Object = node
 	if live != nil {
-		r.eventf(live, corev1.EventTypeWarning, "ShutdownAttemptLimitReached", fsm.ActionPowerOff,
-			"scale-down of slot %s has spent %d of %d shutdown attempts and the machine is still observed up: the controller stops firing the shutdown for %s, because a shutdown Job that exits 0 without the machine going off is the pool's script, not the controller",
-			node.Name, claim.MaxConsecutiveAttempts, claim.MaxConsecutiveAttempts, claim.ShutdownAttemptResetGrace.String())
+		subject = live
 	}
+
+	r.eventf(subject, corev1.EventTypeWarning, "ShutdownAttemptLimitReached", fsm.ActionPowerOff,
+		"scale-down of slot %s has spent %d of %d shutdown attempts and the machine is still observed up: the controller stops firing the shutdown for %s, because a shutdown Job that exits 0 without the machine going off is the pool's script, not the controller",
+		node.Name, claim.MaxConsecutiveAttempts, claim.MaxConsecutiveAttempts, claim.ShutdownAttemptResetGrace.String())
 
 	// Come back no later than the end of the reset grace, so the pause ends on a pass and not on a
 	// resync that happens to land after it.

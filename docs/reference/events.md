@@ -41,6 +41,7 @@ publish nothing, so a timeline never reports a transition the cluster does not h
 fact patch a single Event's `count` and `lastTimestamp` instead of adding an object per pass, so a
 resync loop cannot storm the stream; `kubectl get events -o wide` shows the action. The last two rows
 are the slot reconciler's: published on the claim that carries the count, with the action `PowerOff`.
+When no live claim wants the machine, `ShutdownAttemptLimitReached` is published on the slot instead.
 
 | Reason | Type | When | The note carries |
 | --- | --- | --- | --- |
@@ -51,7 +52,7 @@ are the slot reconciler's: published on the claim that carries the count, with t
 | `ClaimCancelled` | Normal | a live claim a caller cancelled reached its end (`CancelledByDecreaseTargetSize`, `NodeDeleted`, `DeletedByHand`) | which call asked, its delta / nodes, whether a machine had been bought, and how long the attempt lasted |
 | `ClaimCompleted` | Normal | a move to `completed` with no cancel behind it | that the machine is observed off, the duration, and the shutdown Job that powered it off when one is readable |
 | `ClaimSuperseded` | Normal | a move to `failed` with `reason: Superseded` | the newer claim's name — the request that owns the slot now |
-| `ShutdownAttemptLimitReached` | Warning | a scale-down has spent its 3 shutdown attempts on a machine still observed up, and the controller stops firing it | the attempts, the bound, and how long the pause lasts |
+| `ShutdownAttemptLimitReached` | Warning | a scale-down, or the shutdown of a machine no live claim wants, has spent its 3 shutdown attempts on a machine still observed up, and the controller stops firing it | the attempts, the bound, and how long the pause lasts |
 | `ShutdownAttemptStreakReset` | Warning | the reset grace passed and the controller fires the shutdown again | the bound spent, the grace, and that a fixed script is picked up without a hand edit |
 
 `ClaimCancelled` and `ClaimSuperseded` are Normal, not Warning: a cancel is a request landing, and a

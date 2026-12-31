@@ -28,6 +28,7 @@ import (
 
 	infrav2alpha1 "github.com/homecluster-dev/homelab-autoscaler/api/infra/v2alpha1"
 	"github.com/homecluster-dev/homelab-autoscaler/internal/claim"
+	"github.com/homecluster-dev/homelab-autoscaler/internal/phase"
 )
 
 // transitionClaimWriter is the fsm.ClaimWriter the node state machine moves claims through: a thin
@@ -75,14 +76,87 @@ func (w *transitionClaimWriter) MoveClaim(ctx context.Context, nodeClaim *infrav
 // RecordShutdownAttempt is the shutdown attempt of the scale-down this pass fired: the state machine
 // calls it on the path that created the shutdown Job, so the streak the bound reads is a streak of
 // shutdowns and not a streak of reconcile passes (see BumpScaleDownAttempt).
+//
+// A nil claim is the shutdown of a machine no live claim wants (laws 3 and 4 of the input law), and
+// it is counted on the slot's last record (BumpUnclaimedShutdownAttempt), so that loop is bounded too.
 func (w *transitionClaimWriter) RecordShutdownAttempt(ctx context.Context, nodeClaim *infrav2alpha1.NodeClaim) error {
 	if nodeClaim == nil {
-		return nil
+		if w.slot == nil {
+			return nil
+		}
+
+		return BumpUnclaimedShutdownAttempt(ctx, w.client, w.slot)
 	}
 
 	_, _, err := BumpScaleDownAttempt(ctx, w.client, w.slot, nodeClaim)
 
 	return err
+}
+
+// BumpUnclaimedShutdownAttempt counts one shutdown attempt on a slot whose machine no live claim wants:
+// the input law's shutdown of a machine observed up after its episode ended - a boot that failed
+// (deadline, attempt bound, a failed startup Job), a ready claim that ended MachineGone, a scale-down
+// claim that ended while the machine stayed up, or an episode already collected. A shutdown script
+// that exits 0 without the power-off landing re-fires that shutdown on every pass, and the streak the
+// slot reconciler bounds (claim.ScaleDownStreakExhausted, read off the digest) is only a bound if
+// those shutdowns are counted.
+//
+// The count goes on the record of the episode that left the machine up, with the same counter, bound
+// and reset rule as a scale-down claim's:
+//
+//   - the newest claim of the slot, while it exists and is not live: BumpScaleDownAttempt counts on it
+//     and stamps the digest from it. Counting on the claim, and not on the digest, is what keeps the
+//     count: the claim controller re-stamps the digest from that claim on every pass until its TTL
+//     collects it, and a count written only on the digest would be overwritten by it;
+//   - the slot's digest once no claim is left, which nothing re-stamps;
+//   - nothing when the slot has neither (a machine the pool never asked for): there is no record to
+//     carry a count without a new status field.
+//
+// A newest claim that is live is a request that landed after this pass read the slot: it is not the
+// episode the shutdown belongs to, and its counter is left alone.
+func BumpUnclaimedShutdownAttempt(ctx context.Context, c client.Client, slot *infrav2alpha1.Node) error {
+	newest, err := newestClaimOfSlot(ctx, c, slot.Namespace, slot.Name)
+	if err != nil {
+		return err
+	}
+
+	if newest != nil {
+		if phase.IsLive(newest.Status.Phase) {
+			return nil
+		}
+
+		_, _, err = BumpScaleDownAttempt(ctx, c, slot, newest)
+
+		return err
+	}
+
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		fresh := &infrav2alpha1.Node{}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(slot), fresh); err != nil {
+			return err
+		}
+
+		digest := fresh.Status.LastClaim
+		if digest == nil {
+			return nil
+		}
+
+		if spent, _ := claim.ScaleDownStreakExhausted(fresh); spent {
+			// Inside the reset grace of a spent streak: nothing to count, the refusal is the record.
+			return nil
+		}
+
+		if digest.ShutdownAttempts >= claim.MaxConsecutiveAttempts {
+			digest.ShutdownAttempts = 0
+		}
+
+		digest.ShutdownAttempts++
+
+		now := metav1.NewTime(time.Now())
+		digest.LastShutdownAttemptAt = &now
+
+		return c.Status().Update(ctx, fresh)
+	})
 }
 
 // StampDigest copies a claim's summary onto the slot's status.lastClaim, so that
