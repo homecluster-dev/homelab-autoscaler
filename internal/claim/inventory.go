@@ -134,6 +134,22 @@ func FreeSlots(nodes []infrav2alpha1.Node, claims []infrav2alpha1.NodeClaim) []i
 	return free
 }
 
+// ClaimableSlots returns the free slots whose attempts are not spent (AttemptsSpent), in the order
+// FreeSlots gives. It is the set IncreaseSize may claim from.
+func ClaimableSlots(free []infrav2alpha1.Node) []infrav2alpha1.Node {
+	claimable := make([]infrav2alpha1.Node, 0, len(free))
+
+	for i := range free {
+		if AttemptsSpent(&free[i]) {
+			continue
+		}
+
+		claimable = append(claimable, free[i])
+	}
+
+	return claimable
+}
+
 // LiveOfGroup returns the live claims of a group, sorted by name.
 func LiveOfGroup(claims []infrav2alpha1.NodeClaim, group string) []infrav2alpha1.NodeClaim {
 	live := make([]infrav2alpha1.NodeClaim, 0, len(claims))

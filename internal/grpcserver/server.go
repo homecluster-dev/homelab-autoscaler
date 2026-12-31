@@ -486,6 +486,21 @@ func (s *HomeClusterProviderServer) NodeGroupIncreaseSize(ctx context.Context, r
 	}
 
 	free := claim.FreeSlots(nodes, claims)
+	claimable := claim.ClaimableSlots(free)
+
+	// A free slot that has spent its attempts is not claimed: its claim would be failed with
+	// AttemptLimitExceeded on the first pass, and cluster-autoscaler, told that the call succeeded,
+	// asks again at once. An error is what makes it back off.
+	if spent := len(free) - len(claimable); spent > 0 && int32(len(claimable)) < req.Delta {
+		logger.Info("Refusing to increase the size of the group, free slots have spent their attempts",
+			"nodeGroup", req.Id, "delta", req.Delta, "claimableSlots", len(claimable), "spentSlots", spent,
+			"limit", claim.MaxConsecutiveAttempts)
+
+		return nil, status.Errorf(codes.FailedPrecondition,
+			"no claimable node slot found in group %s: %d requested, %d of %d slots are free and %d of those have spent their %d attempts",
+			req.Id, req.Delta, len(claimable), len(nodes), spent, claim.MaxConsecutiveAttempts)
+	}
+
 	if int32(len(free)) < req.Delta {
 		logger.Info("Refusing to increase the size of the group, not enough free slots",
 			"nodeGroup", req.Id, "delta", req.Delta, "freeSlots", len(free), "slots", len(nodes))
@@ -494,6 +509,8 @@ func (s *HomeClusterProviderServer) NodeGroupIncreaseSize(ctx context.Context, r
 			"no free node slot found in group %s: %d requested, %d of %d slots are free",
 			req.Id, req.Delta, len(free), len(nodes))
 	}
+
+	free = claimable
 
 	group := s.groupOf(ctx, req.Id)
 	created := make([]string, 0, req.Delta)

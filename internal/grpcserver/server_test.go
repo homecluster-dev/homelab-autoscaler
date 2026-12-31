@@ -748,6 +748,38 @@ func TestNodeGroupIncreaseSizeFailsWithoutFreeSlot(t *testing.T) {
 	assert.Contains(t, err.Error(), "0 of 3 slots are free")
 }
 
+// TestNodeGroupIncreaseSizeRefusesASlotThatSpentItsAttempts: a free slot whose last claims failed
+// MaxConsecutiveAttempts times in a row is not claimed. The claim would be failed with
+// AttemptLimitExceeded on its first pass while the call reported success, and cluster-autoscaler
+// would ask again at once. A slot with attempts left is still claimed.
+func TestNodeGroupIncreaseSizeRefusesASlotThatSpentItsAttempts(t *testing.T) {
+	spent := nodeCR("slot-1", infrav2alpha1.PowerStateOff, infrav2alpha1.NodePhaseOff)
+	spent.Status.LastClaim = &infrav2alpha1.LastClaimSummary{
+		Attempt: claim.MaxConsecutiveAttempts,
+		Phase:   infrav2alpha1.NodeClaimFailed,
+		Reason:  infrav2alpha1.ClaimReasonDeadlineExceeded,
+	}
+
+	server := newServer(t, flatten([]client.Object{spent}, idleSlot("slot-2"))...)
+	ctx := context.Background()
+
+	_, err := server.NodeGroupIncreaseSize(ctx, &pb.NodeGroupIncreaseSizeRequest{Id: testGroup, Delta: 2})
+	require.Error(t, err)
+
+	st, ok := grpcstatus.FromError(err)
+	require.True(t, ok)
+	assert.Equal(t, codes.FailedPrecondition, st.Code())
+	assert.Contains(t, st.Message(), "spent their")
+	assert.Empty(t, claimsOf(t, server), "no claim is created for a refused request")
+
+	_, err = server.NodeGroupIncreaseSize(ctx, &pb.NodeGroupIncreaseSizeRequest{Id: testGroup, Delta: 1})
+	require.NoError(t, err)
+
+	claims := claimsOf(t, server)
+	require.Len(t, claims, 1)
+	assert.Equal(t, "slot-2", claims[0].Spec.SlotRef.Name, "the slot with attempts left is the one claimed")
+}
+
 // TestCreatedClaimIsLiveBeforeTheFirstStatusWrite is the ordering M1 settles: the status
 // subresource strips `status` from a create, and `status.phase` carries no CRD default (a default
 // on a subresource field is only stamped by the first status write), so a claim the provider has
